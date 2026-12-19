@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
 import * as tar from "@archiver/tar-stream";
-import concat from "es-concat-stream";
 
 import * as fixtures from "./fixtures/index.ts";
 
@@ -28,13 +28,11 @@ test("one-file", () => {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "hello world\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "hello world\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -65,13 +63,11 @@ test("chunked-one-file", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "hello world\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "hello world\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -116,12 +112,10 @@ test("multi-file", function () {
     });
 
     extract.on("entry", onfile2);
-    stream.pipe(
-      concat(function (data) {
-        assert.strictEqual(data.toString(), "i am file-1\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      assert.strictEqual(data.toString(), "i am file-1\n");
+      cb();
+    });
   }
 
   function onfile2(header: unknown, stream, cb) {
@@ -141,13 +135,11 @@ test("multi-file", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "i am file-2\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "i am file-2\n");
+      cb();
+    });
   }
 });
 
@@ -185,12 +177,10 @@ test("chunked-multi-file", function () {
     });
 
     extract.on("entry", onfile2);
-    stream.pipe(
-      concat(function (data) {
-        assert.strictEqual(data.toString(), "i am file-1\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      assert.strictEqual(data.toString(), "i am file-1\n");
+      cb();
+    });
   }
 
   function onfile2(header: unknown, stream, cb) {
@@ -210,13 +200,11 @@ test("chunked-multi-file", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "i am file-2\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "i am file-2\n");
+      cb();
+    });
   }
 });
 
@@ -241,13 +229,11 @@ test("pax", function () {
       pax: { path: "pax.txt", special: "sauce" },
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "hello world\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "hello world\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -343,13 +329,11 @@ test("long-name", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "hello long name\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "hello long name\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -389,13 +373,11 @@ test("unicode-bsd", function () {
       },
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "hej\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "hej\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -428,13 +410,11 @@ test("unicode", function () {
       pax: { path: "høstål.txt" },
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "høllø\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "høllø\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -450,12 +430,10 @@ test("name-is-100", function () {
   extract.on("entry", function (header, stream, cb) {
     assert.strictEqual(header.name.length, 100);
 
-    stream.pipe(
-      concat(function (data) {
-        assert.strictEqual(data.toString(), "hello\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      assert.strictEqual(data.toString(), "hello\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -571,13 +549,11 @@ test("latin-1", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "Hello, world!\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "Hello, world!\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -628,13 +604,11 @@ test("gnu", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "Hello, world!\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "Hello, world!\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -670,13 +644,11 @@ test("gnu-incremental", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "Hello, world!\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "Hello, world!\n");
+      cb();
+    });
   });
 
   extract.on("finish", function () {
@@ -740,12 +712,10 @@ test("unknown format attempts to extract if allowed", function () {
     });
 
     extract.on("entry", onfile2);
-    stream.pipe(
-      concat(function (data) {
-        assert.strictEqual(data.toString(), "i am file-1\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      assert.strictEqual(data.toString(), "i am file-1\n");
+      cb();
+    });
   }
 
   function onfile2(header: unknown, stream, cb) {
@@ -765,13 +735,11 @@ test("unknown format attempts to extract if allowed", function () {
       pax: null,
     });
 
-    stream.pipe(
-      concat(function (data) {
-        noEntries = true;
-        assert.strictEqual(data.toString(), "i am file-2\n");
-        cb();
-      }),
-    );
+    buffer(stream).then(function (data) {
+      noEntries = true;
+      assert.strictEqual(data.toString(), "i am file-2\n");
+      cb();
+    });
   }
 });
 

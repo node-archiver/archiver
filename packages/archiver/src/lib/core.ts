@@ -7,12 +7,12 @@ import {
   PassThrough,
 } from "node:stream";
 
-import { readdirNoGlob } from "./readdir-no-glob/index.ts";
 import { dateify, sanitizePath, isStream } from "@archiver/zip-stream/utils";
 
 import { queue } from "./async/index.ts";
 import { ArchiverError } from "./error.ts";
 import { Readable } from "./lazystream.ts";
+import { readdirNoGlob } from "./readdir-no-glob/index.ts";
 
 function trailingSlashIt(str: string): string {
   return str.slice(-1) !== "/" ? `${str}/` : str;
