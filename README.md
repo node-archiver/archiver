@@ -48,6 +48,7 @@ bun add @archiver/archiver
 
 ```typescript
 import { createWriteStream } from "node:fs";
+
 import { ZipArchive } from "@archiver/archiver";
 
 const output = createWriteStream("archive.zip");
@@ -74,6 +75,7 @@ console.log(`Archive created: ${archive.pointer()} bytes`);
 
 ```typescript
 import { createWriteStream } from "node:fs";
+
 import { TarArchive } from "@archiver/archiver";
 
 const output = createWriteStream("archive.tar.gz");

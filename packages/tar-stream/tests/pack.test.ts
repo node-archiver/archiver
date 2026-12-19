@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
 import * as tar from "@archiver/tar-stream";
-import concat from "es-concat-stream";
 
 import { Writable } from "../src/lib/streamx.ts";
 import * as fixtures from "./fixtures/index.ts";
 
-test("one-file", function () {
+test("one-file", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -26,15 +26,12 @@ test("one-file", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.ONE_FILE_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.ONE_FILE_TAR));
 });
 
-test("multi-file", function () {
+test("multi-file", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -65,15 +62,12 @@ test("multi-file", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.MULTI_FILE_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.MULTI_FILE_TAR));
 });
 
-test("pax", function () {
+test("pax", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -92,15 +86,12 @@ test("pax", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.PAX_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.PAX_TAR));
 });
 
-test("types", function () {
+test("types", async function () {
   const pack = tar.pack();
 
   pack.entry({
@@ -129,12 +120,9 @@ test("types", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.TYPES_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.TYPES_TAR));
 });
 
 test("empty directory body is valid", () => {
@@ -167,7 +155,7 @@ test("empty directory body is valid", () => {
   });
 });
 
-test("long-name", function () {
+test("long-name", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -186,15 +174,12 @@ test("long-name", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.LONG_NAME_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.LONG_NAME_TAR));
 });
 
-test("large-uid-gid", function () {
+test("large-uid-gid", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -212,15 +197,12 @@ test("large-uid-gid", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.LARGE_UID_GID));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.LARGE_UID_GID));
 });
 
-test("unicode", function () {
+test("unicode", async function () {
   const pack = tar.pack();
 
   pack.entry(
@@ -239,12 +221,9 @@ test("unicode", function () {
 
   pack.finalize();
 
-  pack.pipe(
-    concat(function (data) {
-      assert.strictEqual(data.length & 511, 0);
-      assert.deepStrictEqual(data, fs.readFileSync(fixtures.UNICODE_TAR));
-    }),
-  );
+  const data = await buffer(pack);
+  assert.strictEqual(data.length & 511, 0);
+  assert.deepStrictEqual(data, fs.readFileSync(fixtures.UNICODE_TAR));
 });
 
 test("backpressure", () => {

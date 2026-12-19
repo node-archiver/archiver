@@ -30,7 +30,6 @@
       "name": "@archiver/tar-stream",
       "version": "0.1.1",
       "devDependencies": {
-        "es-concat-stream": "0.1.0",
         "tsdown": "0.23.4",
       },
     },
@@ -247,8 +246,6 @@
     "dts-resolver": ["dts-resolver@3.0.0", "", { "peerDependencies": { "oxc-resolver": ">=11.0.0" }, "optionalPeers": ["oxc-resolver"] }, "sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q=="],
 
     "empathic": ["empathic@2.1.0", "", {}, "sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw=="],
-
-    "es-concat-stream": ["es-concat-stream@0.1.0", "", {}, "sha512-3XELFn+l+Vpj9jcBTUr9QIHtxP5teejcab66dN9IXrV4A74qfJt7uiwEa0hkfKV+b5Y3Q29du6rdN8MN/6Yvgg=="],
 
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 

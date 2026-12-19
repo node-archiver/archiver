@@ -82,8 +82,9 @@ await archive.finalize();
 **After:**
 
 ```ts
-import { ZipArchive } from "@archiver/archiver";
 import { createWriteStream } from "node:fs";
+
+import { ZipArchive } from "@archiver/archiver";
 
 const output = createWriteStream("archive.zip");
 const archive = new ZipArchive({
