@@ -52,10 +52,8 @@ describe("plugins", () => {
 
     before(async () => {
       archive = new TarArchive();
-      await new Promise<void>((resolve) => {
-        const testStream = new tar.Parser();
-
-        testStream.on("entry", (entry) => {
+      const read = (async () => {
+        for await (const entry of tar.entries(archive)) {
           actual.push(entry.path);
           entries[entry.path] = {
             type: entry.type,
@@ -71,25 +69,21 @@ describe("plugins", () => {
             ctime: entry.ctime,
             linkpath: entry.linkpath,
           };
-          entry.resume();
-        });
+        }
+      })();
 
-        testStream.on("end", () => {
-          resolve();
-        });
+      archive
+        .append(testBuffer, { name: "buffer.txt", date: testDate })
+        .append(createReadStream("tests/fixtures/test.txt"), {
+          name: "stream.txt",
+          date: testDate,
+        })
+        .append(null, { name: "folder/", date: testDate })
+        .directory("tests/fixtures/directory", "directory")
+        .symlink("manual-link.txt", "manual-link-target.txt")
+        .finalize();
 
-        archive.pipe(testStream);
-        archive
-          .append(testBuffer, { name: "buffer.txt", date: testDate })
-          .append(createReadStream("tests/fixtures/test.txt"), {
-            name: "stream.txt",
-            date: testDate,
-          })
-          .append(null, { name: "folder/", date: testDate })
-          .directory("tests/fixtures/directory", "directory")
-          .symlink("manual-link.txt", "manual-link-target.txt")
-          .finalize();
-      });
+      await read;
     });
 
     it("should append multiple entries", () => {
