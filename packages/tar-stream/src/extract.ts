@@ -1,32 +1,34 @@
-import { FastFIFO as FIFO } from "./lib/fifo.ts";
+import { Readable, Writable, type WritableOptions } from "node:stream";
+
 import * as headers from "./lib/headers.ts";
-import {
-  Writable,
-  Readable,
-  getStreamError,
-  type WritableOptions,
-} from "./lib/streamx.ts";
 
 const EMPTY = Buffer.alloc(0);
+
+function toBuffer(data: unknown): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (typeof data === "string") return Buffer.from(data);
+  return Buffer.from(data as Uint8Array);
+}
 
 class BufferList {
   buffered: number;
   shifted: number;
-  queue: FIFO;
 
+  private _queue: (Buffer | null)[];
+  private _head: number;
   private _offset: number;
 
   constructor() {
     this.buffered = 0;
     this.shifted = 0;
-    this.queue = new FIFO();
-
+    this._queue = [];
+    this._head = 0;
     this._offset = 0;
   }
 
   push(buffer: Buffer): void {
     this.buffered += buffer.byteLength;
-    this.queue.push(buffer);
+    this._queue.push(buffer);
   }
 
   shiftFirst(size: number): Buffer | null {
@@ -52,14 +54,25 @@ class BufferList {
   }
 
   _next(size: number): Buffer {
-    const buf = this.queue.peek();
+    const buf = this._queue[this._head]!;
     const rem = buf.byteLength - this._offset;
 
     if (size >= rem) {
       const sub = this._offset
         ? buf.subarray(this._offset, buf.byteLength)
         : buf;
-      this.queue.shift();
+
+      this._queue[this._head] = null;
+      this._head++;
+
+      if (this._head === this._queue.length) {
+        this._queue = [];
+        this._head = 0;
+      } else if (this._head > 1024 && this._head * 2 >= this._queue.length) {
+        this._queue = this._queue.slice(this._head);
+        this._head = 0;
+      }
+
       this._offset = 0;
       this.buffered -= rem;
       this.shifted += rem;
@@ -85,6 +98,7 @@ interface TarExtractSourceHeader {
 
 class TarExtractSource extends Readable {
   private _parent: TarExtract;
+  private _ended: boolean;
   header: TarExtractSourceHeader;
   offset: number;
 
@@ -99,20 +113,22 @@ class TarExtractSource extends Readable {
     this.offset = offset;
 
     this._parent = self;
+    this._ended = false;
   }
 
-  _read(callback: (err?: Error | null) => void): void {
+  _read(): void {
     if (this.header.size === 0) {
-      this.push(null);
+      this._pushEnd();
     }
     if (this._parent._stream === this) {
       this._parent._update();
     }
-    callback(null);
   }
 
-  _predestroy(): void {
-    this._parent.destroy(getStreamError(this));
+  _pushEnd(): void {
+    if (this._ended) return;
+    this._ended = true;
+    this.push(null);
   }
 
   _detach(): void {
@@ -123,9 +139,19 @@ class TarExtractSource extends Readable {
     }
   }
 
-  _destroy(callback: (err?: Error | null) => void): void {
+  _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void,
+  ): void {
     this._detach();
-    callback(null);
+
+    if (error) {
+      this._parent.destroy(error);
+    } else if (!this._ended) {
+      this._parent.destroy();
+    }
+
+    callback(error ?? null);
   }
 }
 
@@ -140,10 +166,17 @@ class TarExtract extends Writable {
   private _stream: null | TarExtractSource;
   private _missing: number;
   private _longHeader: boolean;
-  private _callback?: (err?: Error | null) => void;
+  private _callback: null | ((err?: Error | null) => void);
   private _locked: boolean;
   private _finished: boolean;
   private _header: headers.DecodedHeader | null;
+  private _pax: null | Record<string, string>;
+  private _paxGlobal: null | Record<string, string>;
+  private _gnuLongPath: null | string;
+  private _gnuLongLinkPath: null | string;
+  private _filenameEncoding: string;
+  private _allowUnknownFormat: boolean;
+  private _unlockBound: (err?: Error) => void;
 
   constructor(opts?: TarExtractOptions) {
     super(opts);
@@ -156,7 +189,7 @@ class TarExtract extends Writable {
     this._stream = null;
     this._missing = 0;
     this._longHeader = false;
-    this._callback = () => {};
+    this._callback = null;
     this._locked = false;
     this._finished = false;
     this._pax = null;
@@ -171,8 +204,9 @@ class TarExtract extends Writable {
   _unlock(err?: Error): void {
     this._locked = false;
 
+    if (this.destroyed) return;
+
     if (err) {
-      this.destroy(err);
       this._continueWrite(err);
       return;
     }
@@ -290,7 +324,7 @@ class TarExtract extends Writable {
     const drained = this._stream.push(buf);
 
     if (this._missing === 0) {
-      this._stream.push(null);
+      this._stream._pushEnd();
       if (drained) this._stream._detach();
       return drained && this._locked === false;
     }
@@ -303,7 +337,7 @@ class TarExtract extends Writable {
   }
 
   _update(): boolean {
-    while (this._buffer.buffered > 0 && !this.destroying) {
+    while (this._buffer.buffered > 0 && !this.destroyed) {
       if (this._missing > 0) {
         if (this._stream !== null) {
           if (this._consumeStream() === false) return;
@@ -325,19 +359,34 @@ class TarExtract extends Writable {
       if (this._stream !== null || this._consumeHeader() === false) return;
     }
 
-    this._continueWrite(null);
+    if (!this.destroyed) this._continueWrite(null);
   }
 
   _continueWrite(err?: Error | null): void {
     const callback = this._callback;
-    this._callback = () => {};
-    callback(err);
+    this._callback = null;
+
+    if (callback) {
+      callback(err);
+      return;
+    }
+
+    if (err) {
+      this.destroy(err);
+    }
   }
 
-  _write(data: Buffer, callback?: (err?: Error | null) => void): void {
+  _write(
+    data: unknown,
+    _encoding: BufferEncoding,
+    callback: (err?: Error | null) => void,
+  ): void {
     this._callback = callback;
-    this._buffer.push(data);
-    this._update();
+    this._buffer.push(toBuffer(data));
+
+    queueMicrotask(() => {
+      if (!this.destroyed) this._update();
+    });
   }
 
   _final(callback: (err?: Error | null) => void): void {
@@ -345,17 +394,22 @@ class TarExtract extends Writable {
     callback(this._finished ? null : new Error("Unexpected end of data"));
   }
 
-  _predestroy(): void {
-    this._continueWrite(null);
-  }
+  _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void,
+  ): void {
+    if (this._stream) {
+      this._stream.destroy(error ?? undefined);
+    }
 
-  _destroy(callback: (err?: Error | null) => void): void {
-    if (this._stream) this._stream.destroy(getStreamError(this));
-    callback(null);
+    this._continueWrite(error ?? null);
+
+    callback(error ?? null);
   }
 
   [Symbol.asyncIterator]() {
     let error = null;
+    let closed = false;
 
     let promiseResolve = null;
     let promiseReject = null;
@@ -415,7 +469,7 @@ class TarExtract extends Writable {
       }
     }
 
-    function onentry(header, stream: TarExtract, callback): void {
+    function onentry(header, stream: TarExtractSource, callback): void {
       entryCallback = callback;
       stream.on("error", () => {}); // no way around this due to tick sillyness
 
@@ -428,6 +482,7 @@ class TarExtract extends Writable {
     }
 
     function onclose(): void {
+      closed = true;
       consumeCallback(error);
       if (!promiseResolve) return;
       if (error) promiseReject(error);
@@ -438,13 +493,17 @@ class TarExtract extends Writable {
     function destroy(
       err?: Error | null,
     ): Promise<{ value: undefined; done: true }> {
-      extract.destroy(err);
+      extract.destroy(err ?? undefined);
       consumeCallback(err);
 
       return new Promise<{ value: undefined; done: true }>(
         (resolve, reject) => {
-          if (extract.destroyed)
-            return resolve({ value: undefined, done: true });
+          if (closed) {
+            if (err) reject(err);
+            else resolve({ value: undefined, done: true });
+            return;
+          }
+
           extract.once("close", function () {
             if (err) reject(err);
             else resolve({ value: undefined, done: true });

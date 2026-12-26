@@ -1,13 +1,8 @@
 import { constants } from "node:fs";
+import { Readable, Writable, type ReadableOptions } from "node:stream";
 
 import * as headers from "./lib/headers.ts";
 import type { HeaderType, TarHeader } from "./lib/headers.ts";
-import {
-  Readable,
-  Writable,
-  getStreamError,
-  type ReadableOptions,
-} from "./lib/streamx.ts";
 
 const DMODE = 0o755;
 const FMODE = 0o644;
@@ -36,14 +31,21 @@ function overflow(self: TarPack, size: number): void {
   if (size) self.push(END_OF_TAR.subarray(0, 512 - size));
 }
 
-function mapWritable(buf): Buffer {
-  return Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (typeof data === "string") return Buffer.from(data, encoding);
+  return Buffer.from(data as Uint8Array);
 }
 
 interface TarPackSinkHeader {
   type: HeaderType;
   linkname: string;
   size: number;
+}
+
+interface PendingWrite {
+  chunk: Buffer;
+  callback: (err?: Error | null) => void;
 }
 
 class TarPackSink extends Writable {
@@ -53,98 +55,148 @@ class TarPackSink extends Writable {
   private _isLinkname: boolean;
   private _isVoid: boolean;
   private _finished: boolean;
+  private _active: boolean;
   private _pack: TarPack;
   private _linkname: Buffer | null;
-  private _openCallback?: null | ((err: Error | null) => void);
+  private _callback: null | ((err?: Error | null) => void);
+  private _pendingWrite: PendingWrite | null;
+  private _pendingFinal: null | ((err?: Error | null) => void);
 
   constructor(
     pack: TarPack,
     header: TarPackSinkHeader,
     callback?: (err: Error | null) => void,
   ) {
-    super({ mapWritable, eagerOpen: true });
+    super();
 
     this.written = 0;
     this.header = header;
 
-    this._callback = callback;
+    this._callback = callback ?? null;
     this._linkname = null;
     this._isLinkname = header.type === "symlink" && !header.linkname;
     this._isVoid = header.type !== "file" && header.type !== "contiguous-file";
     this._finished = false;
+    this._active = false;
     this._pack = pack;
-    this._openCallback = null;
+    this._pendingWrite = null;
+    this._pendingFinal = null;
 
-    if (this._pack._stream === null) this._pack._stream = this;
-    else this._pack._pending.push(this);
+    if (this._pack._stream === null) {
+      this._pack._stream = this;
+      queueMicrotask(() => this._activate());
+    } else {
+      this._pack._pending.push(this);
+    }
   }
 
-  _open(callback?: (err: Error | null) => void): void {
-    this._openCallback = callback;
-    if (this._pack._stream === this) this._continueOpen();
-  }
+  _activate(): void {
+    if (this.destroyed) return;
 
-  _continuePack(err: Error | null): void {
-    if (this._callback === null) return;
-
-    const callback = this._callback;
-    this._callback = null;
-
-    callback(err);
-  }
-
-  _continueOpen(): void {
-    if (this._pack._stream === null) this._pack._stream = this;
-
-    const callback = this._openCallback;
-    this._openCallback = null;
-
-    if (callback === null) return;
-
-    if (this._pack.destroying) {
-      return callback(new Error("pack stream destroyed"));
+    if (this._pack.destroyed) {
+      this.destroy(new Error("pack stream destroyed"));
+      return;
     }
 
     if (this._pack._finalized) {
-      return callback(new Error("pack stream is already finalized"));
+      this.destroy(new Error("pack stream is already finalized"));
+      return;
     }
 
     this._pack._stream = this;
+    this._active = true;
 
     if (!this._isLinkname) {
       this._pack._encode(this.header);
+    }
+
+    if (this._pendingWrite) {
+      const pending = this._pendingWrite;
+      this._pendingWrite = null;
+      this._writeChunk(pending.chunk, pending.callback);
+      return;
+    }
+
+    if (this._pendingFinal) {
+      const callback = this._pendingFinal;
+      this._pendingFinal = null;
+      this._finishFinal(callback);
+      return;
     }
 
     if (this._isVoid) {
       this._finish();
       this._continuePack(null);
     }
-
-    callback(null);
   }
 
-  _write(data: Buffer, callback: (arg?: Error | null) => void): void {
+  _write(
+    data: unknown,
+    encoding: BufferEncoding,
+    callback: (err?: Error | null) => void,
+  ): void {
+    const chunk = toBuffer(data, encoding);
+
+    if (!this._active) {
+      this._pendingWrite = { chunk, callback };
+      return;
+    }
+
+    this._writeChunk(chunk, callback);
+  }
+
+  private _writeChunk(
+    data: Buffer,
+    callback: (err?: Error | null) => void,
+  ): void {
     if (this._isLinkname) {
       this._linkname = this._linkname
         ? Buffer.concat([this._linkname, data])
         : data;
 
-      return callback(null);
+      callback(null);
+      return;
     }
 
     if (this._isVoid) {
       if (data.byteLength > 0) {
-        return callback(new Error("No body allowed for this entry"));
+        callback(new Error("No body allowed for this entry"));
+        return;
       }
-      return callback();
+      callback(null);
+      return;
     }
 
     this.written += data.byteLength;
-    if (this._pack.push(data)) return callback();
+    if (this._pack.push(data)) {
+      callback(null);
+      return;
+    }
+
     this._pack._drain = callback;
   }
 
-  _finish(): void {
+  private _finishFinal(callback: (err?: Error | null) => void): void {
+    if (this.written !== this.header.size) {
+      // corrupting tar
+      callback(new Error("Size mismatch"));
+      return;
+    }
+
+    this._finish();
+    callback(null);
+  }
+
+  _final(callback: (err?: Error | null) => void): void {
+    if (!this._active) {
+      this._pendingFinal = callback;
+      return;
+    }
+
+    this._finishFinal(callback);
+  }
+
+  private _finish(): void {
     if (this._finished) return;
     this._finished = true;
 
@@ -160,46 +212,48 @@ class TarPackSink extends Writable {
     this._pack._done(this);
   }
 
-  _final(callback: (err: Error | null) => void): void {
-    if (this.written !== this.header.size) {
-      // corrupting tar
-      return callback(new Error("Size mismatch"));
+  _continuePack(err: Error | null): void {
+    if (this._callback === null) return;
+
+    const callback = this._callback;
+    this._callback = null;
+
+    callback(err);
+  }
+
+  _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void,
+  ): void {
+    const err = this._finished
+      ? null
+      : (error ?? new Error("tar entry destroyed"));
+
+    if (error || !this._finished) {
+      this._pack.destroy(error ?? new Error("tar entry destroyed"));
     }
 
-    this._finish();
-    callback(null);
-  }
-
-  private _getError(): Error {
-    return getStreamError(this) || new Error("tar entry destroyed");
-  }
-
-  _predestroy(): void {
-    this._pack.destroy(this._getError());
-  }
-
-  _destroy(callback: () => void): void {
     this._pack._done(this);
 
-    this._continuePack(this._finished ? null : this._getError());
+    this._continuePack(err);
 
-    callback();
+    callback(error ?? null);
   }
 }
 
 interface TarPackOptions extends ReadableOptions {}
 
 class TarPack extends Readable {
-  private _drain: () => void;
-  private _finalized: boolean;
-  private _finalizing: boolean;
-  private _pending: TarPackSink[];
-  private _stream: TarPackSink | null;
+  _drain: null | ((err?: Error | null) => void);
+  _finalized: boolean;
+  _finalizing: boolean;
+  _pending: TarPackSink[];
+  _stream: TarPackSink | null;
 
   constructor(opts?: Partial<TarPackOptions>) {
     super(opts);
 
-    this._drain = () => {};
+    this._drain = null;
     this._finalized = false;
     this._finalizing = false;
     this._pending = [];
@@ -221,7 +275,7 @@ class TarPack extends Readable {
     bufferOrCallback?: string | Buffer | ((err?: Error | null) => void),
     callback?: (err?: Error | null) => void,
   ): TarPackSink {
-    if (this._finalized || this.destroying) {
+    if (this._finalized || this.destroyed) {
       throw new Error("already finalized or destroyed");
     }
 
@@ -244,20 +298,23 @@ class TarPack extends Readable {
     if (!normalizedHeader.gid) normalizedHeader.gid = 0;
     if (!normalizedHeader.mtime) normalizedHeader.mtime = new Date();
 
-    if (typeof bufferOrCallback === "string")
-      bufferOrCallback = Buffer.from(bufferOrCallback);
+    let buffer: Buffer | null = null;
+
+    if (typeof bufferOrCallback === "string") {
+      buffer = Buffer.from(bufferOrCallback);
+    } else if (Buffer.isBuffer(bufferOrCallback)) {
+      buffer = bufferOrCallback;
+    }
+
+    if (buffer !== null) {
+      normalizedHeader.size = buffer.byteLength;
+    }
 
     const sink = new TarPackSink(this, normalizedHeader, callback);
 
-    if (Buffer.isBuffer(bufferOrCallback)) {
-      normalizedHeader.size = bufferOrCallback.byteLength;
-      sink.write(bufferOrCallback);
+    if (buffer !== null) {
+      sink.write(buffer);
       sink.end();
-      return sink;
-    }
-
-    if (sink._isVoid) {
-      return sink;
     }
 
     return sink;
@@ -269,7 +326,7 @@ class TarPack extends Readable {
       return;
     }
 
-    if (this._finalized) return;
+    if (this._finalized || this.destroyed) return;
     this._finalized = true;
 
     this.push(END_OF_TAR);
@@ -281,8 +338,14 @@ class TarPack extends Readable {
 
     this._stream = null;
 
+    if (this.destroyed) return;
+
     if (this._finalizing) this.finalize();
-    if (this._pending.length) this._pending.shift()._continueOpen();
+    if (this._pending.length) {
+      const next = this._pending.shift()!;
+      this._stream = next;
+      next._activate();
+    }
   }
 
   _encode(header: TarHeader): void {
@@ -329,27 +392,33 @@ class TarPack extends Readable {
 
   _doDrain(): void {
     const drain = this._drain;
-    this._drain = () => {};
-    drain();
+    if (drain === null) return;
+    this._drain = null;
+    drain(null);
   }
 
-  _predestroy(): void {
-    const err = getStreamError(this);
-
-    if (this._stream) this._stream.destroy(err);
-
-    while (this._pending.length) {
-      const stream = this._pending.shift();
-      stream.destroy(err);
-      stream._continueOpen();
+  _destroy(
+    error: Error | null,
+    callback: (error?: Error | null) => void,
+  ): void {
+    if (this._stream) {
+      const stream = this._stream;
+      this._stream = null;
+      stream.destroy(error ?? undefined);
     }
 
-    this._doDrain();
+    while (this._pending.length) {
+      const stream = this._pending.shift()!;
+      stream.destroy(error ?? undefined);
+    }
+
+    this._drain = null;
+
+    callback(error ?? null);
   }
 
-  _read(callback: () => void): void {
+  _read(): void {
     this._doDrain();
-    callback();
   }
 }
 
