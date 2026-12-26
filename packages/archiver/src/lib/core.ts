@@ -9,7 +9,6 @@ import {
 
 import { dateify, sanitizePath, isStream } from "@archiver/zip-stream/utils";
 
-import { queue } from "./async/index.ts";
 import { ArchiverError } from "./error.ts";
 import { Readable } from "./lazystream.ts";
 import { readdirNoGlob } from "./readdir-no-glob/index.ts";
@@ -140,6 +139,66 @@ interface TransformOptions {
 
 interface QueueTask {
   data: EntryData;
+  source?: Buffer | Stream | null;
+  filepath?: string;
+}
+
+class TaskQueue<T> {
+  private tasks: T[] = [];
+  private running = 0;
+  private scheduled = false;
+  private readonly worker: (task: T) => Promise<void>;
+  private readonly concurrency: number;
+  private readonly onDrain: () => void;
+
+  constructor(
+    worker: (task: T) => Promise<void>,
+    concurrency: number,
+    onDrain: () => void,
+  ) {
+    if (concurrency == null) {
+      concurrency = 1;
+    } else if (concurrency <= 0) {
+      throw new RangeError("Concurrency must be greater than zero");
+    }
+    this.worker = worker;
+    this.concurrency = concurrency;
+    this.onDrain = onDrain;
+  }
+
+  push(task: T): void {
+    this.tasks.push(task);
+    if (!this.scheduled) {
+      this.scheduled = true;
+      queueMicrotask(() => {
+        this.scheduled = false;
+        this._process();
+      });
+    }
+  }
+
+  kill(): void {
+    this.tasks.length = 0;
+  }
+
+  idle(): boolean {
+    return this.running === 0 && this.tasks.length === 0;
+  }
+
+  private _process(): void {
+    while (this.running < this.concurrency && this.tasks.length > 0) {
+      const task = this.tasks.shift()!;
+      this.running++;
+      const done = () => {
+        this.running--;
+        this._process();
+        if (this.idle()) {
+          this.onDrain();
+        }
+      };
+      void this.worker(task).then(done, done);
+    }
+  }
 }
 
 interface ProgressData {
@@ -177,6 +236,8 @@ class Archiver extends Transform {
   private _pending: number;
   private _entriesCount: number;
   private _entriesProcessedCount: number;
+  private _queue: TaskQueue<QueueTask>;
+  private _statQueue: TaskQueue<QueueTask>;
 
   private _state: {
     aborted: boolean;
@@ -209,14 +270,16 @@ class Archiver extends Transform {
     this._fsEntriesTotalBytes = 0;
     this._fsEntriesProcessedBytes = 0;
 
-    this._queue = queue(this._onQueueTask.bind(this), 1);
-    this._queue.drain(this._onQueueDrain.bind(this));
-
-    this._statQueue = queue(
-      this._onStatQueueTask.bind(this),
-      normalizedOptions.statConcurrency,
+    this._queue = new TaskQueue(
+      (task) => this._processTask(task),
+      1,
+      () => this._maybeFinalize(),
     );
-    this._statQueue.drain(this._onQueueDrain.bind(this));
+    this._statQueue = new TaskQueue(
+      (task) => this._processStatTask(task),
+      normalizedOptions.statConcurrency,
+      () => this._maybeFinalize(),
+    );
 
     this._state = {
       aborted: false,
@@ -245,23 +308,19 @@ class Archiver extends Transform {
    */
   private _append(filepath: string, data?: EntryData): void {
     data ||= {};
-    let task = {
-      source: null,
-      filepath: filepath,
-    };
     if (!data.name) {
       data.name = filepath;
     }
     data.sourcePath = filepath;
-    task.data = data;
+    const task: QueueTask = { data, filepath };
     this._entriesCount++;
     if (data.stats && data.stats instanceof fs.Stats) {
-      task = this._updateQueueTaskWithStats(task, data.stats);
-      if (task) {
+      const updated = this._updateQueueTaskWithStats(task, data.stats);
+      if (updated) {
         if (data.stats.size) {
           this._fsEntriesTotalBytes += data.stats.size;
         }
-        this._queue.push(task);
+        this._queue.push(updated);
       }
     } else {
       this._statQueue.push(task);
@@ -314,42 +373,43 @@ class Archiver extends Transform {
   private _moduleAppend(
     source: Buffer | Stream,
     data: EntryData,
-    callback,
-  ): void {
-    if (this._state.aborted) {
-      callback();
-      return;
-    }
-
-    this._module.append(source, data, (err) => {
-      this._task = null;
+  ): Promise<void> {
+    return new Promise((resolve) => {
       if (this._state.aborted) {
-        this._shutdown();
-        return;
-      }
-      if (err) {
-        this.emit("error", err);
-        setImmediate(callback);
+        resolve();
         return;
       }
 
-      this.emit("entry", data);
-      this._entriesProcessedCount++;
-      if (data.stats && data.stats.size) {
-        this._fsEntriesProcessedBytes += data.stats.size;
-      }
+      this._module.append(source, data, (err) => {
+        if (this._state.aborted) {
+          this._shutdown();
+          resolve();
+          return;
+        }
+        if (err) {
+          this.emit("error", err);
+          setImmediate(resolve);
+          return;
+        }
 
-      this.emit("progress", {
-        entries: {
-          total: this._entriesCount,
-          processed: this._entriesProcessedCount,
-        },
-        fs: {
-          totalBytes: this._fsEntriesTotalBytes,
-          processedBytes: this._fsEntriesProcessedBytes,
-        },
-      } satisfies ProgressData);
-      setImmediate(callback);
+        this.emit("entry", data);
+        this._entriesProcessedCount++;
+        if (data.stats && data.stats.size) {
+          this._fsEntriesProcessedBytes += data.stats.size;
+        }
+
+        this.emit("progress", {
+          entries: {
+            total: this._entriesCount,
+            processed: this._entriesProcessedCount,
+          },
+          fs: {
+            totalBytes: this._fsEntriesTotalBytes,
+            processedBytes: this._fsEntriesProcessedBytes,
+          },
+        } satisfies ProgressData);
+        setImmediate(resolve);
+      });
     });
   }
 
@@ -389,80 +449,59 @@ class Archiver extends Transform {
   }
 
   /**
-   * Checks the various state variables after queue has drained to determine if we need to `finalize`.
-   */
-  private _onQueueDrain(): void {
-    if (
-      this._state.finalizing ||
-      this._state.finalized ||
-      this._state.aborted
-    ) {
-      return;
-    }
-    if (
-      this._state.finalize &&
-      this._pending === 0 &&
-      this._queue.idle() &&
-      this._statQueue.idle()
-    ) {
-      this._finalize();
-    }
-  }
-
-  /**
    * Appends each queue task to the module.
    */
-  private _onQueueTask(task: QueueTask, callback: () => void): void {
-    const fullCallback = () => {
-      if (task.data.callback) {
-        task.data.callback();
-      }
-      callback();
-    };
+  private async _processTask(task: QueueTask): Promise<void> {
     if (
       this._state.finalizing ||
       this._state.finalized ||
       this._state.aborted
     ) {
-      fullCallback();
+      task.data.callback?.();
       return;
     }
-    this._task = task;
-    this._moduleAppend(task.source, task.data, fullCallback);
+    await this._moduleAppend(task.source, task.data);
+    if (!this._state.aborted) {
+      task.data.callback?.();
+    }
   }
 
   /**
    * Performs a file stat and reinjects the task back into the queue.
    */
-  private _onStatQueueTask(task: QueueTask, callback: () => void): void {
+  private async _processStatTask(task: QueueTask): Promise<void> {
     if (
       this._state.finalizing ||
       this._state.finalized ||
       this._state.aborted
     ) {
-      callback();
       return;
     }
-    fs.lstat(task.filepath, (err, stats) => {
-      if (this._state.aborted) {
-        setImmediate(callback);
-        return;
-      }
-      if (err) {
-        this._entriesCount--;
-        this.emit("warning", err);
-        setImmediate(callback);
-        return;
-      }
-      task = this._updateQueueTaskWithStats(task, stats);
-      if (task) {
-        if (stats.size) {
-          this._fsEntriesTotalBytes += stats.size;
+    const stats = await new Promise<fs.Stats | null>((resolve) => {
+      fs.lstat(task.filepath, (err, stats) => {
+        if (this._state.aborted) {
+          resolve(null);
+          return;
         }
-        this._queue.push(task);
-      }
-      setImmediate(callback);
+        if (err) {
+          this._entriesCount--;
+          this.emit("warning", err);
+          resolve(null);
+          return;
+        }
+        resolve(stats);
+      });
     });
+    if (!stats) {
+      return;
+    }
+    const updated = this._updateQueueTaskWithStats(task, stats);
+    if (updated) {
+      if (stats.size) {
+        this._fsEntriesTotalBytes += stats.size;
+      }
+      this._queue.push(updated);
+    }
   }
 
   /**
@@ -592,8 +631,8 @@ class Archiver extends Transform {
     }
     this._entriesCount++;
     this._queue.push({
-      data: data,
-      source: source,
+      data,
+      source,
     });
     return this;
   }
@@ -768,7 +807,7 @@ class Archiver extends Transform {
     }
     this._entriesCount++;
     this._queue.push({
-      data: data,
+      data,
       source: Buffer.concat([]),
     });
     return this;
