@@ -98,6 +98,9 @@ jobs:
       - name: Run Build
         run: bun run build
 
+      - name: Resolve Workspace Dependencies
+        run: bun scripts/resolve-workspace-deps.ts
+
       - name: Install npm and publish to npm
         env:
           DIRS: ${{ steps.packages.outputs.dirs }}
