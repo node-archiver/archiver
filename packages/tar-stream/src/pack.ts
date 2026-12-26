@@ -34,6 +34,9 @@ function overflow(self: TarPack, size: number): void {
 function toBuffer(data: unknown, encoding?: BufferEncoding): Buffer {
   if (Buffer.isBuffer(data)) return data;
   if (typeof data === "string") return Buffer.from(data, encoding);
+  if (ArrayBuffer.isView(data)) {
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  }
   return Buffer.from(data as Uint8Array);
 }
 
@@ -61,6 +64,7 @@ class TarPackSink extends Writable {
   private _callback: null | ((err?: Error | null) => void);
   private _pendingWrite: PendingWrite | null;
   private _pendingFinal: null | ((err?: Error | null) => void);
+  private _drainCallback: null | ((err?: Error | null) => void);
 
   constructor(
     pack: TarPack,
@@ -81,6 +85,7 @@ class TarPackSink extends Writable {
     this._pack = pack;
     this._pendingWrite = null;
     this._pendingFinal = null;
+    this._drainCallback = null;
 
     if (this._pack._stream === null) {
       this._pack._stream = this;
@@ -110,6 +115,34 @@ class TarPackSink extends Writable {
       this._pack._encode(this.header);
     }
 
+    if (this._isVoid) {
+      if (this._pendingWrite) {
+        const pending = this._pendingWrite;
+        this._pendingWrite = null;
+        if (pending.chunk.byteLength > 0) {
+          this._writeChunk(pending.chunk, pending.callback);
+          return;
+        }
+        pending.callback(null);
+
+        if (this.destroyed || this.errored || this._finished) return;
+        if (this.writableEnded) return;
+      }
+
+      if (this._pendingFinal) {
+        const callback = this._pendingFinal;
+        this._pendingFinal = null;
+        this._finishFinal(callback);
+        return;
+      }
+
+      if (!this._finished) {
+        this._finish();
+        this._continuePack(null);
+      }
+      return;
+    }
+
     if (this._pendingWrite) {
       const pending = this._pendingWrite;
       this._pendingWrite = null;
@@ -122,11 +155,6 @@ class TarPackSink extends Writable {
       this._pendingFinal = null;
       this._finishFinal(callback);
       return;
-    }
-
-    if (this._isVoid) {
-      this._finish();
-      this._continuePack(null);
     }
   }
 
@@ -173,7 +201,13 @@ class TarPackSink extends Writable {
       return;
     }
 
-    this._pack._drain = callback;
+    this._drainCallback = callback;
+    this._pack._drain = () => {
+      if (this._drainCallback === null) return;
+      const callback = this._drainCallback;
+      this._drainCallback = null;
+      callback(null);
+    };
   }
 
   private _finishFinal(callback: (err?: Error | null) => void): void {
@@ -229,8 +263,22 @@ class TarPackSink extends Writable {
       ? null
       : (error ?? new Error("tar entry destroyed"));
 
+    if (this._pendingWrite) {
+      const pending = this._pendingWrite;
+      this._pendingWrite = null;
+      pending.callback(err);
+    }
+
+    if (this._drainCallback) {
+      const drain = this._drainCallback;
+      this._drainCallback = null;
+      drain(err);
+    }
+
+    this._pendingFinal = null;
+
     if (error || !this._finished) {
-      this._pack.destroy(error ?? new Error("tar entry destroyed"));
+      this._pack.destroy(error ?? undefined);
     }
 
     this._pack._done(this);

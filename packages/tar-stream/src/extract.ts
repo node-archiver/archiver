@@ -7,6 +7,9 @@ const EMPTY = Buffer.alloc(0);
 function toBuffer(data: unknown): Buffer {
   if (Buffer.isBuffer(data)) return data;
   if (typeof data === "string") return Buffer.from(data);
+  if (ArrayBuffer.isView(data)) {
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  }
   return Buffer.from(data as Uint8Array);
 }
 
@@ -143,13 +146,13 @@ class TarExtractSource extends Readable {
     error: Error | null,
     callback: (error?: Error | null) => void,
   ): void {
-    this._detach();
-
     if (error) {
       this._parent.destroy(error);
     } else if (!this._ended) {
       this._parent.destroy();
     }
+
+    this._detach();
 
     callback(error ?? null);
   }
@@ -398,8 +401,11 @@ class TarExtract extends Writable {
     error: Error | null,
     callback: (error?: Error | null) => void,
   ): void {
-    if (this._stream) {
-      this._stream.destroy(error ?? undefined);
+    const stream = this._stream;
+    this._stream = null;
+
+    if (stream) {
+      stream.destroy(error ?? undefined);
     }
 
     this._continueWrite(error ?? null);
@@ -408,48 +414,31 @@ class TarExtract extends Writable {
   }
 
   [Symbol.asyncIterator]() {
-    let error = null;
+    let error: Error | null = null;
     let closed = false;
 
-    let promiseResolve = null;
-    let promiseReject = null;
+    let promiseResolve:
+      | null
+      | ((result: { value: unknown; done: boolean }) => void) = null;
+    let promiseReject: null | ((err: unknown) => void) = null;
 
     let entryStream: TarExtractSource | null = null;
-    let entryCallback = null;
+    let entryCallback: null | ((err?: Error | null) => void) = null;
 
-    const extract = this;
-
-    this.on("entry", onentry);
-    this.on("error", (err) => {
-      error = err;
-    });
-    this.on("close", onclose);
-
-    return {
-      [Symbol.asyncIterator](): TarExtract {
-        return extract;
-      },
-      next(): Promise<{ value: TarExtractSource; done: boolean }> {
-        return new Promise<{ value: TarExtractSource; done: boolean }>(onnext);
-      },
-      return(): Promise<{ value: undefined; done: true }> {
-        return destroy(null);
-      },
-      throw(err?: Error): Promise<{ value: undefined; done: true }> {
-        return destroy(err);
-      },
-    };
-
-    function consumeCallback(err) {
+    const consumeCallback = (err?: Error | null): void => {
       if (!entryCallback) return;
       const callback = entryCallback;
       entryCallback = null;
       callback(err);
-    }
+    };
 
-    function onnext(resolve, reject) {
+    const onnext = (
+      resolve: (result: { value: unknown; done: boolean }) => void,
+      reject: (err: unknown) => void,
+    ): void => {
       if (error) {
-        return reject(error);
+        reject(error);
+        return;
       }
 
       if (entryStream) {
@@ -463,13 +452,17 @@ class TarExtract extends Writable {
 
       consumeCallback(null);
 
-      if (extract._finished && promiseResolve) {
+      if (this._finished && promiseResolve) {
         promiseResolve({ value: undefined, done: true });
         promiseResolve = promiseReject = null;
       }
-    }
+    };
 
-    function onentry(header, stream: TarExtractSource, callback): void {
+    const onentry = (
+      _header: unknown,
+      stream: TarExtractSource,
+      callback: (err?: Error | null) => void,
+    ): void => {
       entryCallback = callback;
       stream.on("error", () => {}); // no way around this due to tick sillyness
 
@@ -479,21 +472,21 @@ class TarExtract extends Writable {
       } else {
         entryStream = stream;
       }
-    }
+    };
 
-    function onclose(): void {
+    const onclose = (): void => {
       closed = true;
       consumeCallback(error);
       if (!promiseResolve) return;
-      if (error) promiseReject(error);
+      if (error) promiseReject?.(error);
       else promiseResolve({ value: undefined, done: true });
       promiseResolve = promiseReject = null;
-    }
+    };
 
-    function destroy(
+    const destroy = (
       err?: Error | null,
-    ): Promise<{ value: undefined; done: true }> {
-      extract.destroy(err ?? undefined);
+    ): Promise<{ value: undefined; done: true }> => {
+      this.destroy(err ?? undefined);
       consumeCallback(err);
 
       return new Promise<{ value: undefined; done: true }>(
@@ -504,13 +497,32 @@ class TarExtract extends Writable {
             return;
           }
 
-          extract.once("close", function () {
+          this.once("close", function () {
             if (err) reject(err);
             else resolve({ value: undefined, done: true });
           });
         },
       );
-    }
+    };
+
+    this.on("entry", onentry);
+    this.on("error", (err) => {
+      error = err;
+    });
+    this.on("close", onclose);
+
+    return {
+      [Symbol.asyncIterator]: (): TarExtract => this,
+      next(): Promise<{ value: TarExtractSource; done: boolean }> {
+        return new Promise<{ value: TarExtractSource; done: boolean }>(onnext);
+      },
+      return(): Promise<{ value: undefined; done: true }> {
+        return destroy(null);
+      },
+      throw(err?: Error): Promise<{ value: undefined; done: true }> {
+        return destroy(err);
+      },
+    };
   }
 }
 
