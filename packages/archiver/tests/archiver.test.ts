@@ -74,6 +74,15 @@ describe("archiver", () => {
         }
       });
     });
+
+    describe("statConcurrency", () => {
+      it("should reject non-positive values", () => {
+        assert.throws(
+          () => new JsonArchive({ statConcurrency: 0 }),
+          RangeError,
+        );
+      });
+    });
   });
 
   describe("api", () => {

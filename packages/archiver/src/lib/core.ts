@@ -156,6 +156,11 @@ class TaskQueue<T> {
     concurrency: number,
     onDrain: () => void,
   ) {
+    if (concurrency == null) {
+      concurrency = 1;
+    } else if (concurrency <= 0) {
+      throw new RangeError("Concurrency must be greater than zero");
+    }
     this.worker = worker;
     this.concurrency = concurrency;
     this.onDrain = onDrain;
