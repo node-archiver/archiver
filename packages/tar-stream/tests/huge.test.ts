@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { Writable } from "node:stream";
 import { test } from "node:test";
 import * as zlib from "node:zlib";
 
 import * as tar from "@archiver/tar-stream";
 
-import { Writable } from "../src/lib/streamx.ts";
 import * as fixtures from "./fixtures/index.ts";
 
 const win32 = process.platform === "win32";
@@ -19,7 +19,7 @@ it("huge", { timeout: 6e4 * 3 }, () => {
     let dataLength = 0;
 
     const countStream = new Writable({
-      write(data, cb) {
+      write(data, _encoding, cb) {
         dataLength += data.length;
         cb();
       },

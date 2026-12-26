@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
 import * as tar from "@archiver/tar-stream";
 
-import { Writable } from "../src/lib/streamx.ts";
 import * as fixtures from "./fixtures/index.ts";
 
 test("one-file", async function () {
@@ -231,7 +231,7 @@ test("backpressure", () => {
     const slowStream = new Writable({
       highWaterMark: 1,
 
-      write(data, cb) {
+      write(_data, _encoding, cb) {
         setImmediate(cb);
       },
     });
@@ -274,4 +274,125 @@ test("backpressure", () => {
 
     next();
   });
+});
+
+test("queued entries preserve order", async () => {
+  const pack = tar.pack();
+
+  const first = pack.entry({ name: "a.txt", size: 4 });
+  const second = pack.entry({ name: "b.txt", size: 4 });
+  pack.entry({ name: "d/", type: "directory" }, "");
+  const third = pack.entry({ name: "c.txt", size: 4 });
+
+  second.write("BBBB");
+  second.end();
+  third.write("CCCC");
+  third.end();
+  first.write("AAAA");
+  first.end();
+
+  pack.finalize();
+
+  const data = await buffer(pack);
+  const extract = tar.extract();
+  const entries: [string, string, string][] = [];
+
+  await new Promise<void>((resolve, reject) => {
+    extract.on("entry", (header, stream, next) => {
+      buffer(stream).then((chunk) => {
+        entries.push([header.name, header.type, chunk.toString()]);
+        next();
+      }, reject);
+    });
+    extract.on("error", reject);
+    extract.on("finish", resolve);
+    extract.end(data);
+  });
+
+  assert.deepStrictEqual(entries, [
+    ["a.txt", "file", "AAAA"],
+    ["b.txt", "file", "BBBB"],
+    ["d/", "directory", ""],
+    ["c.txt", "file", "CCCC"],
+  ]);
+});
+
+test("destroy propagates to active and pending entries", async () => {
+  const pack = tar.pack({ highWaterMark: 16 });
+  const errors: string[] = [];
+  const entryCalls: (string | null)[] = [];
+  const writeCalls: (string | null)[] = [];
+
+  pack.on("error", (err) => errors.push(`pack:${err.message}`));
+
+  const active = pack.entry({ name: "active.bin", size: 1024 * 1024 }, (err) =>
+    entryCalls.push(err?.message ?? null),
+  );
+  const pending = pack.entry({ name: "pending.bin", size: 4 }, (err) =>
+    entryCalls.push(err?.message ?? null),
+  );
+
+  active.on("error", (err) => errors.push(`active:${err.message}`));
+  pending.on("error", (err) => errors.push(`pending:${err.message}`));
+
+  pending.write(Buffer.from("abcd"), (err) =>
+    writeCalls.push(err?.message ?? null),
+  );
+  active.write(Buffer.alloc(1024 * 1024), (err) =>
+    writeCalls.push(err?.message ?? null),
+  );
+
+  await new Promise((resolve) => setImmediate(resolve));
+
+  pack.destroy(new Error("pack boom"));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepStrictEqual(errors.sort(), [
+    "active:pack boom",
+    "pack:pack boom",
+    "pending:pack boom",
+  ]);
+  assert.deepStrictEqual(entryCalls, ["pack boom", "pack boom"]);
+  assert.deepStrictEqual(writeCalls, ["pack boom", "pack boom"]);
+});
+
+test("destroying pack without error does not emit errors", async () => {
+  const pack = tar.pack({ highWaterMark: 16 });
+  const errors: string[] = [];
+  const entryCalls: (string | null)[] = [];
+  const writeCalls: (string | null)[] = [];
+
+  pack.on("error", (err) => errors.push(err.message));
+
+  const active = pack.entry({ name: "active.bin", size: 1024 * 1024 }, (err) =>
+    entryCalls.push(err?.message ?? null),
+  );
+  const pending = pack.entry({ name: "pending.txt", size: 4 }, (err) =>
+    entryCalls.push(err?.message ?? null),
+  );
+
+  active.on("error", (err) => errors.push(`active:${err.message}`));
+  pending.on("error", (err) => errors.push(`pending:${err.message}`));
+
+  pending.write("abcd", (err) => writeCalls.push(err?.message ?? null));
+  active.write(Buffer.alloc(1024 * 1024), (err) =>
+    writeCalls.push(err?.message ?? null),
+  );
+
+  await new Promise((resolve) => setImmediate(resolve));
+
+  pack.destroy();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepStrictEqual(errors, []);
+  assert.deepStrictEqual(entryCalls, [
+    "tar entry destroyed",
+    "tar entry destroyed",
+  ]);
+  assert.deepStrictEqual(writeCalls, [
+    "tar entry destroyed",
+    "tar entry destroyed",
+  ]);
+  assert.ok(active.destroyed);
+  assert.ok(pending.destroyed);
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import type { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
@@ -800,6 +801,123 @@ test("async iterator - explicit throw calls destroy", async function () {
 
   assert.ok(extract.destroyed);
 });
+
+test("destroying extract with error destroys active entry stream", async () => {
+  const data = await createLargeTar();
+  const extract = tar.extract();
+  const extractErrors: string[] = [];
+  const entryErrors: string[] = [];
+  let closed = false;
+  let entryStream: Readable | undefined;
+
+  extract.on("error", (err) => extractErrors.push(err.message));
+  extract.on("close", () => {
+    closed = true;
+  });
+  extract.on("entry", (_header, stream) => {
+    entryStream = stream;
+    stream.on("error", (err) => entryErrors.push(err.message));
+  });
+
+  extract.write(data.subarray(0, 512 + 600));
+  await tick();
+
+  assert.ok(entryStream);
+  extract.destroy(new Error("extract boom"));
+  await tick();
+
+  assert.deepStrictEqual(extractErrors, ["extract boom"]);
+  assert.deepStrictEqual(entryErrors, ["extract boom"]);
+  assert.ok(closed);
+  assert.ok(entryStream.destroyed);
+});
+
+test("destroying active entry stream without error destroys extract", async () => {
+  const data = await createLargeTar();
+  const extract = tar.extract();
+  const errors: string[] = [];
+  let closed = false;
+  let entryStream: Readable | undefined;
+
+  extract.on("error", (err) => errors.push(err.message));
+  extract.on("close", () => {
+    closed = true;
+  });
+  extract.on("entry", (_header, stream) => {
+    entryStream = stream;
+    stream.on("error", (err) => errors.push(`entry:${err.message}`));
+  });
+
+  extract.write(data.subarray(0, 512 + 600));
+  await tick();
+
+  assert.ok(entryStream);
+  entryStream.destroy();
+  await tick();
+
+  assert.deepStrictEqual(errors, []);
+  assert.ok(closed);
+  assert.ok(extract.destroyed);
+});
+
+test("destroying active entry stream with error propagates to extract", async () => {
+  const data = await createLargeTar();
+  const extract = tar.extract();
+  const extractErrors: string[] = [];
+  const entryErrors: string[] = [];
+  let closed = false;
+  let entryStream: Readable | undefined;
+
+  extract.on("error", (err) => extractErrors.push(err.message));
+  extract.on("close", () => {
+    closed = true;
+  });
+  extract.on("entry", (_header, stream) => {
+    entryStream = stream;
+    stream.on("error", (err) => entryErrors.push(err.message));
+  });
+
+  extract.write(data.subarray(0, 512 + 600));
+  await tick();
+
+  assert.ok(entryStream);
+  entryStream.destroy(new Error("entry boom"));
+  await tick();
+
+  assert.deepStrictEqual(extractErrors, ["entry boom"]);
+  assert.deepStrictEqual(entryErrors, ["entry boom"]);
+  assert.ok(closed);
+  assert.ok(extract.destroyed);
+});
+
+test("unlocking entry with error emits a single error", async () => {
+  const extract = tar.extract();
+  const errors: string[] = [];
+
+  extract.on("error", (err) => errors.push(err.message));
+  extract.on("entry", (_header, stream, next) => {
+    stream.on("error", () => {});
+    stream.resume();
+    next(new Error("unlock boom"));
+  });
+
+  extract.end(fs.readFileSync(fixtures.ONE_FILE_TAR));
+  await tick();
+
+  assert.deepStrictEqual(errors, ["unlock boom"]);
+});
+
+async function createLargeTar(): Promise<Buffer> {
+  const pack = tar.pack();
+  pack.entry({ name: "big.bin" }, Buffer.alloc(4096, 65));
+  pack.entry({ name: "small.txt" }, "hello");
+  pack.finalize();
+  return buffer(pack);
+}
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
 
 function clamp(index: number, len: number) {
   index = ~~index; // Coerce to integer.
