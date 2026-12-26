@@ -1,0 +1,125 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to publish"
+        required: true
+        default: "archiver"
+        type: choice
+        options:
+          - archiver
+          - tar-stream
+          - zip-stream
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish
+    if: "github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore: release v')"
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.BOT_PAT }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: ".bun-version"
+
+      - name: Determine Packages
+        id: packages
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PACKAGE: ${{ inputs.package }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            PACKAGES="$INPUT_PACKAGE"
+          else
+            TITLE=$(printf '%s\n' "$COMMIT_MESSAGE" | head -n1)
+            PACKAGES=$(printf '%s\n' "$TITLE" | sed -E 's/^[^(]*\(([^)]*)\).*$/\1/' | tr ',' '\n' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+          fi
+
+          DIRS=()
+          while IFS= read -r package; do
+            [ -n "$package" ] || continue
+
+            if [ ! -f "packages/$package/package.json" ]; then
+              echo "Unknown package in release title: $package" >&2
+              exit 1
+            fi
+
+            DIRS+=("packages/$package")
+          done <<< "$PACKAGES"
+
+          if [ "${#DIRS[@]}" -eq 0 ]; then
+            echo "No packages to publish" >&2
+            exit 1
+          fi
+
+          ORDERED=()
+          HAS_ARCHIVER=false
+
+          for dir in "${DIRS[@]}"; do
+            if [ "$dir" = "packages/archiver" ]; then
+              HAS_ARCHIVER=true
+            else
+              ORDERED+=("$dir")
+            fi
+          done
+
+          if [ "$HAS_ARCHIVER" = true ]; then
+            ORDERED+=("packages/archiver")
+          fi
+
+          {
+            echo "dirs<<EOF"
+            printf '%s\n' "${ORDERED[@]}"
+            echo "EOF"
+            echo "has_archiver=$HAS_ARCHIVER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Dependencies
+        run: bun ci
+
+      - name: Run Build
+        run: bun run build
+
+      - name: Install npm and publish to npm
+        env:
+          DIRS: ${{ steps.packages.outputs.dirs }}
+        run: |
+          set -euo pipefail
+
+          bun i -g npm@11.18.0
+
+          npm -v
+
+          while IFS= read -r DIR; do
+            [ -n "$DIR" ] || continue
+            echo "Publishing $DIR"
+            (cd "$DIR" && npm stage publish --provenance)
+          done <<< "$DIRS"
+
+      - name: Create Tag
+        if: steps.packages.outputs.has_archiver == 'true'
+        run: |
+          set -euo pipefail
+
+          VERSION=$(bun -p "require('./packages/archiver/package.json').version")
+
+          git tag "v$VERSION"
+          git push origin "v$VERSION"

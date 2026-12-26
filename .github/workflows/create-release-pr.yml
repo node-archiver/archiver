@@ -1,0 +1,108 @@
+name: Create Release PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      archiver-bump:
+        description: "archiver version bump"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      tar-stream-bump:
+        description: "tar-stream version bump (optional)"
+        required: false
+        default: "none"
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+      zip-stream-bump:
+        description: "zip-stream version bump (optional)"
+        required: false
+        default: "none"
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+
+permissions: {}
+
+jobs:
+  create-release-pr:
+    name: Create Release PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.BOT_PAT }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: ".bun-version"
+
+      - name: Bump Versions
+        id: versioning
+        env:
+          ARCHIVER_BUMP: ${{ inputs['archiver-bump'] }}
+          TAR_STREAM_BUMP: ${{ inputs['tar-stream-bump'] }}
+          ZIP_STREAM_BUMP: ${{ inputs['zip-stream-bump'] }}
+        run: |
+          set -euo pipefail
+
+          (cd packages/archiver && bun pm version "$ARCHIVER_BUMP" --no-git-tag-version)
+
+          ARCHIVER_VERSION=$(bun -p "require('./packages/archiver/package.json').version")
+          PACKAGES="archiver"
+          DETAILS="- \`@archiver/archiver\`: v$ARCHIVER_VERSION"
+
+          if [ "$TAR_STREAM_BUMP" != "none" ]; then
+            (cd packages/tar-stream && bun pm version "$TAR_STREAM_BUMP" --no-git-tag-version)
+            PACKAGES="$PACKAGES, tar-stream"
+            DETAILS="$DETAILS"$'\n'"- \`@archiver/tar-stream\`: v$(bun -p "require('./packages/tar-stream/package.json').version")"
+          fi
+
+          if [ "$ZIP_STREAM_BUMP" != "none" ]; then
+            (cd packages/zip-stream && bun pm version "$ZIP_STREAM_BUMP" --no-git-tag-version)
+            PACKAGES="$PACKAGES, zip-stream"
+            DETAILS="$DETAILS"$'\n'"- \`@archiver/zip-stream\`: v$(bun -p "require('./packages/zip-stream/package.json').version")"
+          fi
+
+          bun i --lockfile-only
+
+          {
+            echo "version=$ARCHIVER_VERSION"
+            echo "packages=$PACKAGES"
+            echo "body<<EOF"
+            echo "Review the version changes. Merging this PR will automatically tag the commit and publish the updated packages to npm."
+            echo
+            echo "$DETAILS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ secrets.BOT_PAT }}
+          branch: release/v${{ steps.versioning.outputs.version }}
+          commit-message: "chore: release v${{ steps.versioning.outputs.version }} (${{ steps.versioning.outputs.packages }})"
+          title: "chore: release v${{ steps.versioning.outputs.version }} (${{ steps.versioning.outputs.packages }})"
+          body: ${{ steps.versioning.outputs.body }}
+          committer: Roman [bot] <bot@rman.dev>
+          author: Roman [bot] <bot@rman.dev>
+          delete-branch: true
+          sign-commits: true
+          labels: release
