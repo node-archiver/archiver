@@ -13,7 +13,7 @@
     },
     "packages/archiver": {
       "name": "@archiver/archiver",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
         "@archiver/tar-stream": "workspace:*",
         "@archiver/zip-stream": "workspace:*",
@@ -28,7 +28,7 @@
     },
     "packages/tar-stream": {
       "name": "@archiver/tar-stream",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "devDependencies": {
         "tsdown": "0.23.12",
       },
