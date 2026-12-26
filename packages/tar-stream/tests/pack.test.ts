@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
 import * as tar from "@archiver/tar-stream";
 
-import { Writable } from "../src/lib/streamx.ts";
 import * as fixtures from "./fixtures/index.ts";
 
 test("one-file", async function () {
@@ -231,7 +231,7 @@ test("backpressure", () => {
     const slowStream = new Writable({
       highWaterMark: 1,
 
-      write(data, cb) {
+      write(_data, _encoding, cb) {
         setImmediate(cb);
       },
     });

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 
 import * as tar from "@archiver/tar-stream";
-
-import { Readable } from "../src/lib/streamx.ts";
 
 test("write and read huge archive", () => {
   const pack = tar.pack();
@@ -36,11 +35,10 @@ test("write and read huge archive", () => {
   let pushed = 0;
 
   const rs = new Readable({
-    read(cb) {
+    read() {
       this.push(buf);
       pushed += buf.byteLength;
       if (pushed === entry.header.size) this.push(null);
-      cb(null);
     },
   });
 
