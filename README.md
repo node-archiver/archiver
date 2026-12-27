@@ -8,11 +8,11 @@ A modern, TypeScript-first rewrite of the popular [`archiver`](https://npmx.dev/
 
 ## Comparison with `archiver`
 
-|                  | `archiver@7.0.1`  | `archiver@8.0.0`  | `@archiver/archiver@0.3.0` |
+|                  | `archiver@7.0.1`  | `archiver@8.0.0`  | `@archiver/archiver@0.4.1` |
 | ---------------- | ----------------- | ----------------- | -------------------------- |
-| **Package Size** | 43.1 kB           | 39.6 kB           | 39.9 kB                    |
-| **Install Size** | 9.9 MB            | 6.4 MB            | 138.6 kB                   |
-| **Dependencies** | 66 total          | 36 total          | 2 total                    |
+| **Package Size** | 43.1 kB           | 39.6 kB           | 31.8 kB                    |
+| **Install Size** | 13.4 MB           | 9.1 MB            | 100.8 kB                   |
+| **Dependencies** | 80 total          | 44 total          | 2 total                    |
 | **Types**        | `@types/archiver` | `@types/archiver` | Built-in                   |
 | **ESM**          | CommonJS only     | ESM only          | ESM only                   |
 
