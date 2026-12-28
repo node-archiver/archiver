@@ -32,7 +32,7 @@
     "@types/yauzl": "3.4.0",
     "stream-bench": "0.1.2",
     "tar": "8.2.1",
-    "tsdown": "0.23.12",
+    "tsdown": "0.23.13",
     "yauzl": "3.4.0"
   },
   "engines": {
