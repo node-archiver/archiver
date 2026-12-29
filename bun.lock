@@ -21,7 +21,7 @@
       "devDependencies": {
         "@types/yauzl": "3.4.0",
         "stream-bench": "0.1.2",
-        "tar": "8.2.2",
+        "tar": "8.2.3",
         "tsdown": "0.23.13",
         "yauzl": "3.4.0",
       },
@@ -261,7 +261,7 @@
 
     "stream-bench": ["stream-bench@0.1.2", "", { "dependencies": { "readable-stream": "0.2.0" } }, "sha512-TAEBNwsTSO5/25ZOuH6LglxgFDjoyjXsW6vPSr9xN2kdIJrPGjR2Kfarx+ScTKV8OD9ar4v/m6QxOOw+PMxjbA=="],
 
-    "tar": ["tar@8.2.2", "", {}, "sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w=="],
+    "tar": ["tar@8.2.3", "", {}, "sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ=="],
 
     "tinyexec": ["tinyexec@1.6.0", "", {}, "sha512-0NVlXz0MHQ2c6UkCEgasj3w0M8hMj3KBF1Gy35yH0yJtOowfcoRj3pei9jZYJz5a4Z4MMLL/S7/5d2Tg0fX4Cw=="],
 
