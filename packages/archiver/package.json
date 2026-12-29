@@ -31,7 +31,7 @@
   "devDependencies": {
     "@types/yauzl": "3.4.0",
     "stream-bench": "0.1.2",
-    "tar": "8.2.2",
+    "tar": "8.2.3",
     "tsdown": "0.23.13",
     "yauzl": "3.4.0"
   },
